@@ -1,0 +1,16 @@
+{
+  "start": "depot",
+  "goals": ["platform"],
+  "items": {"token": 1},
+  "rooms": {
+    "depot": [
+      {"id": "pick-up-token", "to": "depot", "gain": {"token": 1}, "once": true},
+      {"id": "enter-concourse", "to": "concourse", "requires": {"token": 1}}
+    ],
+    "concourse": [
+      {"id": "open-luggage-locker", "to": "concourse", "spend": {"token": 1}, "once": true},
+      {"id": "open-platform-gate", "to": "platform", "spend": {"token": 1}}
+    ],
+    "platform": []
+  }
+}
