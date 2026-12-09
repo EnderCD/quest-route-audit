@@ -9,6 +9,13 @@ python -m unittest discover -v
 
 Python 3.10+, standard library only. Use `py` on Windows if needed. The synthetic example lets you spend the only token on an optional locker or on the mandatory gate. The result contains a valid route and the shortest witness route to the irreversible wrong choice. Remove the optional token cost, rerun, and watch the result change to `ok`.
 
+## C# and Windows
+
+The [C# CLI](CSHARP.md) supports the same deterministic model and can also
+[audit actions with multiple possible outcomes](OUTCOMES.md). That audit
+distinguishes a possible win from a win you can guarantee. The model and
+commands below describe the original deterministic Python CLI.
+
 ## Model
 
 - `start`: room ID. `goals`: one or more terminal rooms.

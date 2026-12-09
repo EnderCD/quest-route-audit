@@ -20,3 +20,7 @@ mean safe, trapped/unwinnable, invalid input, and inconclusive, respectively.
 The search bounds may be set via `--max-states`, `--max-edges` and `--report-limit`.
 
 See [the model guide](README.md) for JSON fields and limitations.
+
+For branching outcomes, see [finite goal guarantees](OUTCOMES.md). The v1.2.0
+Windows ZIP requires the .NET 8 x64 Runtime. Extract it and run
+`./QuestRouteAudit.exe example-evacuation.json` from PowerShell.

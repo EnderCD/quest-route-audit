@@ -1,0 +1,14 @@
+{
+  "start": "junction",
+  "goals": ["exit"],
+  "items": {},
+  "rooms": {
+    "junction": [
+      {"id": "take-unreliable-lift", "outcomes": [{"to": "exit"}, {"to": "serviceStairs"}]},
+      {"id": "walk-to-airlock", "to": "airlock"}
+    ],
+    "serviceStairs": [{"id": "reach-airlock", "to": "airlock"}],
+    "airlock": [{"id": "open-exit", "to": "exit"}],
+    "exit": []
+  }
+}

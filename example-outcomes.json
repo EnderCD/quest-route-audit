@@ -1,0 +1,11 @@
+{
+  "start": "depot",
+  "goals": ["exit"],
+  "items": {},
+  "rooms": {
+    "depot": [
+      { "id": "request-shuttle", "outcomes": [{ "to": "depot" }, { "to": "exit" }] }
+    ],
+    "exit": []
+  }
+}

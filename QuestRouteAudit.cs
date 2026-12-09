@@ -4,8 +4,10 @@ using System.Text.Json;
 return Audit.MainEntry(args);
 
 record State(string Room, string Inventory, ulong Used);
-record Move(string Id, string To, int[] Need, int[] Cost, int[] Gain, ulong Once);
-record Graph(State Start, string[] Items, int[] Caps, HashSet<string> Goals, Dictionary<string, Move[]> Rooms);
+record Outcome(string To, int[] Gain);
+record Move(string Id, Outcome[] Outcomes, int[] Need, int[] Cost, ulong Once);
+record Transition(string Action, State[] Targets);
+record Graph(State Start, string[] Items, int[] Caps, HashSet<string> Goals, Dictionary<string, Move[]> Rooms, bool Branching);
 
 static class Audit
 {
@@ -73,6 +75,7 @@ static class Audit
         var routes = new Dictionary<string, Move[]>(StringComparer.Ordinal);
         var ids = new HashSet<string>(StringComparer.Ordinal);
         int once = 0;
+        bool branching = false;
         foreach (var (room, actions) in rooms)
         {
             if (string.IsNullOrWhiteSpace(room) || room.Any(c => c < 32) || actions.ValueKind != JsonValueKind.Array)
@@ -81,9 +84,35 @@ static class Audit
             foreach (var action in actions.EnumerateArray())
             {
                 var map = Object(action, room);
-                Fields(map, room, ["id", "to"], "requires", "spend", "gain", "once");
-                string id = Name(map["id"]), to = Name(map["to"]);
-                if (!ids.Add(id) || !rooms.ContainsKey(to)) throw new InvalidDataException($"Duplicate action or unknown destination: {id}");
+                bool hasOutcomes = map.TryGetValue("outcomes", out var set);
+                if (hasOutcomes)
+                    Fields(map, room, ["id"], "to", "outcomes", "requires", "spend", "gain", "once");
+                else
+                    Fields(map, room, ["id", "to"], "requires", "spend", "gain", "once");
+                string id = Name(map["id"]);
+                string? deterministicTo = hasOutcomes ? null : Name(map["to"]);
+                if (!ids.Add(id) || (deterministicTo is not null && !rooms.ContainsKey(deterministicTo)))
+                    throw new InvalidDataException($"Duplicate action or unknown destination: {id}");
+                Outcome ReadOutcome(Dictionary<string, JsonElement> fields)
+                {
+                    string to = Name(fields["to"]);
+                    if (!rooms.ContainsKey(to)) throw new InvalidDataException($"Unknown destination: {id}");
+                    return new(to, Vec(fields, "gain"));
+                }
+                Outcome[]? outcomes = null;
+                if (hasOutcomes)
+                {
+                    branching = true;
+                    if (map.ContainsKey("to") || map.ContainsKey("gain") ||
+                        set.ValueKind != JsonValueKind.Array || set.GetArrayLength() is < 2 or > 64)
+                        throw new InvalidDataException($"Action {id}: expected 2–64 outcomes without top-level to or gain.");
+                    outcomes = set.EnumerateArray().Select(o =>
+                    {
+                        var fields = Object(o, id);
+                        Fields(fields, id, ["to"], "gain");
+                        return ReadOutcome(fields);
+                    }).ToArray();
+                }
                 ulong bit = 0;
                 if (map.TryGetValue("once", out var value))
                 {
@@ -94,27 +123,39 @@ static class Audit
                         bit = 1UL << once++;
                     }
                 }
-                moves.Add(new(id, to, Vec(map, "requires"), Vec(map, "spend"), Vec(map, "gain"), bit));
+                int[] requires = Vec(map, "requires"), spend = Vec(map, "spend");
+                outcomes ??= [new(deterministicTo!, Vec(map, "gain"))];
+                moves.Add(new(id, outcomes, requires, spend, bit));
             }
             routes.Add(room, moves.OrderBy(m => m.Id, StringComparer.Ordinal).ToArray());
         }
-        return new Graph(new(start, new string(Vec(doc, "initial").Select(x => (char)x).ToArray()), 0), items, caps, goals, routes);
+        return new Graph(new(start, new string(Vec(doc, "initial").Select(x => (char)x).ToArray()), 0), items, caps, goals, routes, branching);
     }
 
-    static IEnumerable<(string, State)> Next(Graph graph, State state)
+    static IEnumerable<Transition> Next(Graph graph, State state)
     {
         foreach (var a in graph.Rooms[state.Room])
         {
             if ((state.Used & a.Once) != 0) continue;
-            var next = new char[graph.Items.Length];
-            bool valid = true;
-            for (int i = 0; i < next.Length; i++)
+            if (Enumerable.Range(0, graph.Items.Length).Any(i => state.Inventory[i] < Math.Max(a.Need[i], a.Cost[i])))
+                continue;
+            var targets = new List<State>(a.Outcomes.Length);
+            foreach (var outcome in a.Outcomes)
             {
-                int have = state.Inventory[i], remaining = have - a.Cost[i] + a.Gain[i];
-                if (have < Math.Max(a.Need[i], a.Cost[i]) || remaining > graph.Caps[i]) { valid = false; break; }
-                next[i] = (char)remaining;
+                var next = new char[graph.Items.Length];
+                bool valid = true;
+                for (int i = 0; i < next.Length; i++)
+                {
+                    int remaining = state.Inventory[i] - a.Cost[i] + outcome.Gain[i];
+                    if (remaining > graph.Caps[i]) { valid = false; break; }
+                    next[i] = (char)remaining;
+                }
+                if (!valid) break;
+                targets.Add(new(outcome.To, new string(next), state.Used | a.Once));
             }
-            if (valid) yield return (a.Id, new State(a.To, new string(next), state.Used | a.Once));
+            // An action is only legal if every declared outcome fits the inventory.
+            if (targets.Count == a.Outcomes.Length)
+                yield return new(a.Id, targets.Distinct().ToArray());
         }
     }
 
@@ -125,6 +166,7 @@ static class Audit
         var frontier = new Queue<State>();
         var bfsOrder = new List<State> { graph.Start };
         var goals = new List<State>();
+        var enabled = new Dictionary<State, Transition[]>();
         long checkedActions = 0;
         int edges = 0;
         frontier.Enqueue(graph.Start);
@@ -132,9 +174,12 @@ static class Audit
         while (frontier.TryDequeue(out var state))
         {
             if (graph.Goals.Contains(state.Room)) { goals.Add(state); continue; }
-            checkedActions += graph.Rooms[state.Room].Length;
+            checkedActions += graph.Rooms[state.Room].Sum(a => (long)a.Outcomes.Length);
             if (checkedActions > maxActions) return Inconclusive("max-edges candidate actions reached");
-            foreach (var (action, target) in Next(graph, state))
+            var transitions = Next(graph, state).ToArray();
+            if (graph.Branching) enabled.Add(state, transitions);
+            foreach (var (action, targets) in transitions)
+            foreach (var target in targets)
             {
                 edges++;
                 if (!parents.ContainsKey(target))
@@ -173,8 +218,10 @@ static class Audit
         {
             if (!canWin.Contains(state)) { traps[state.Room] = traps.GetValueOrDefault(state.Room) + 1; continue; }
             if (entries.Count >= reportLimit || graph.Goals.Contains(state.Room)) continue;
-            foreach (var (action, target) in Next(graph, state))
+            foreach (var (action, targets) in Next(graph, state))
+            foreach (var target in targets)
             {
+                if (entries.Count >= reportLimit) break;
                 if (canWin.Contains(target)) continue;
                 var route = Trace(state); route.Add(Step(action, target));
                 entries.Add(new { route });
@@ -182,9 +229,54 @@ static class Audit
             }
         }
         string status = traps.Count == 0 ? "ok" : goals.Count == 0 ? "unwinnable" : "softlock";
-        return (traps.Count == 0 ? 0 : 1, new { status, states = parents.Count, edges,
+        if (!graph.Branching)
+            return (traps.Count == 0 ? 0 : 1, new { status, states = parents.Count, edges,
+                trapped_states = parents.Count - canWin.Count, trapped_by_room = traps,
+                winning_route = goals.Count > 0 ? Trace(goals[0]) : null, trap_entries = entries });
+
+        // The least fixed point excludes cycles that can avoid the goal forever.
+        var actions = new List<(State Source, string Name, int Pending, int MaxDistance)>();
+        var consumers = new Dictionary<State, List<int>>();
+        foreach (State source in bfsOrder)
+        {
+            if (!enabled.TryGetValue(source, out var options)) continue;
+            foreach (var option in options)
+            {
+                int index = actions.Count;
+                actions.Add((source, option.Action, option.Targets.Length, 0));
+                foreach (var target in option.Targets)
+                {
+                    if (!consumers.TryGetValue(target, out var users)) consumers.Add(target, users = []);
+                    users.Add(index);
+                }
+            }
+        }
+        var guarantees = goals.ToDictionary(g => g, _ => (Distance: 0, Action: (string?)null));
+        var solved = new Queue<State>(goals);
+        while (solved.TryDequeue(out var target))
+        {
+            if (!consumers.TryGetValue(target, out var users)) continue;
+            foreach (int index in users)
+            {
+                var action = actions[index];
+                action.Pending--;
+                action.MaxDistance = Math.Max(action.MaxDistance, guarantees[target].Distance);
+                actions[index] = action;
+                if (action.Pending == 0 && guarantees.TryAdd(action.Source, (action.MaxDistance + 1, action.Name)))
+                    solved.Enqueue(action.Source);
+            }
+        }
+        bool guaranteed = guarantees.TryGetValue(graph.Start, out var proof);
+        var blockers = enabled.GetValueOrDefault(graph.Start, [])
+            .SelectMany(a => a.Targets.Where(t => !guarantees.ContainsKey(t)).Take(1).Select(t => Step(a.Action, t)))
+            .Take(reportLimit).ToArray();
+        if (status == "ok" && !guaranteed) status = "not_guaranteed";
+        return (traps.Count == 0 && guaranteed ? 0 : 1, new { status, states = parents.Count, edges,
             trapped_states = parents.Count - canWin.Count, trapped_by_room = traps,
-            winning_route = goals.Count > 0 ? Trace(goals[0]) : null, trap_entries = entries });
+            winning_route = goals.Count > 0 ? Trace(goals[0]) : null, trap_entries = entries,
+            goal_guarantee = new { from_start = guaranteed, first_action = guaranteed ? proof.Action : null,
+                max_steps = guaranteed ? (int?)proof.Distance : null, guaranteed_states = guarantees.Count,
+                adverse_first_outcomes = guaranteed ? [] : blockers } });
     }
 
     public static int MainEntry(string[] args)
